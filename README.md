@@ -9,10 +9,11 @@ human responses.
 - **Table size** — set the number of rows and the number of columns.
 - **Column names** — columns are named prefix + number (`C1`, `C2`, …) by default.
   Optionally enter custom names (e.g. subject names), one per line.
-- **Min–max % per level** — set Low, Average and High ranges (e.g. Low 15–30%).
-  Defaults apply to every subject and can be overridden per subject.
+- **Min–max count per level** — set how many rows in each column get Low, Average
+  and High (e.g. Low 6–13 of 43 rows). The three counts always add up to the number
+  of rows. Defaults apply to every column and can be overridden per column.
 - **Human-like randomness**
-  - Each subject gets its own mix inside its ranges, and the counts hit that mix exactly.
+  - Each column gets its own random counts inside its min–max ranges.
   - Each row behaves like one person who tends to rate generously or strictly
     (adjustable *Person consistency*).
   - Fake-looking rows are reshuffled: all-same answers, long runs of one answer,
@@ -21,7 +22,7 @@ human responses.
   - Seed `0` gives new data every run; any other seed repeats the same data.
 - **Excel export**
   - `Data` sheet: cells coloured by level, styled header, frozen header row and first column.
-  - `Summary` sheet: counts, actual %, target % and mean per subject, plus an `ALL` row.
+  - `Summary` sheet: counts, %, allowed range and mean per column, plus an `ALL` row.
 - Editable level labels and colours.
 
 ## Run locally

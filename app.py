@@ -9,11 +9,11 @@ Builds an Excel sheet like:
 Inputs
   * Number of rows (students / respondents) and number of columns (subjects)
   * Optional custom column names; the rest are prefix + number (C1, C2, ...)
-  * Low / Average / High share for each column as a MIN–MAX % range
+  * Low / Average / High for each column as a MIN–MAX COUNT of rows
 
 How the data is made to look human
-  * Each subject gets its own mix, drawn inside its min–max ranges,
-    and the final counts hit that mix exactly.
+  * Each column gets its own Low / Average / High counts, drawn at random
+    inside its min–max ranges and always adding up to the number of rows.
   * Each row (person) has a personal tendency: some rate generously,
     some strictly. "Consistency" controls how strong that tendency is.
   * Rows that look fake are repaired: all-same answers, long runs of the
@@ -38,31 +38,26 @@ from openpyxl.utils import get_column_letter
 st.set_page_config(page_title="Rating Matrix Generator", layout="wide")
 
 LEVELS = ["Low", "Average", "High"]
-RANGE_COLS = [f"{lv} {b}" for lv in LEVELS for b in ("min %", "max %")]
+RANGE_COLS = [f"{lv} {b}" for lv in LEVELS for b in ("min", "max")]
 
 
 # ================================================================ core logic
-def sample_mix(rng, lo, hi, tries=5000):
-    """Random % split (sums to 100) with every level inside [lo, hi]."""
-    for _ in range(tries):
-        rest = rng.integers(3)  # level that takes the remainder, varied to avoid bias
-        p = np.empty(3)
-        others = [i for i in range(3) if i != rest]
-        for i in others:
-            p[i] = rng.uniform(lo[i], hi[i])
-        p[rest] = 100 - p[others].sum()
-        if lo[rest] <= p[rest] <= hi[rest]:
-            return p
-    return None
+def sample_counts(rng, lo, hi, n):
+    """Random (low, avg, high) whole counts with lo <= c <= hi and sum == n.
 
-
-def to_counts(p, n):
-    """% split -> whole counts summing to n (largest remainder)."""
-    raw = p / 100 * n
-    base = np.floor(raw).astype(int)
-    left = n - base.sum()
-    base[np.argsort(-(raw - base))[:left]] += 1
-    return base
+    Picks uniformly from every valid combination, so no level is favoured.
+    Returns None when no combination exists.
+    """
+    a_vals = np.arange(lo[0], hi[0] + 1)
+    b_lo = np.maximum(lo[1], n - a_vals - hi[2])  # avg range left for each low count
+    b_hi = np.minimum(hi[1], n - a_vals - lo[2])
+    ways = np.clip(b_hi - b_lo + 1, 0, None)
+    if ways.sum() == 0:
+        return None
+    k = rng.choice(len(a_vals), p=ways / ways.sum())
+    a = int(a_vals[k])
+    b = int(rng.integers(b_lo[k], b_hi[k] + 1))
+    return np.array([a, b, n - a - b])
 
 
 def is_fake_row(row, max_run):
@@ -130,12 +125,10 @@ def generate(n_rows, subj, consistency, max_run, no_dup, seed):
     tendency = rng.standard_normal(n)  # + = generous rater, - = strict
     a = consistency
     M = np.empty((n, m), dtype=int)  # 0 = Low, 1 = Average, 2 = High
-    targets = []
     for j, s in enumerate(subj.itertuples(index=False)):
-        lo = np.array([s[1], s[3], s[5]], float)
-        hi = np.array([s[2], s[4], s[6]], float)
-        p = sample_mix(rng, lo, hi)
-        cnt = to_counts(p, n)
+        lo = np.array([s[1], s[3], s[5]], int)
+        hi = np.array([s[2], s[4], s[6]], int)
+        cnt = sample_counts(rng, lo, hi, n)
         score = a * tendency + np.sqrt(1 - a * a) * rng.standard_normal(n)
         order = np.argsort(score)
         col = np.empty(n, int)
@@ -143,30 +136,29 @@ def generate(n_rows, subj, consistency, max_run, no_dup, seed):
         col[order[cnt[0] : cnt[0] + cnt[1]]] = 1
         col[order[cnt[0] + cnt[1] :]] = 2
         M[:, j] = col
-        targets.append(p)
     M, found, left = repair(M, rng, max_run, no_dup)
-    return M, np.array(targets), found, left
+    return M, found, left
 
 
-def validate(subj):
+def validate(subj, n):
     errs = []
-    for s in subj.itertuples(index=False):
-        name, v = s[0], np.array(s[1:], float)
+    for row in subj.itertuples(index=False):
+        name, v = row[0], np.array(row[1:], float)
         lo, hi = v[0::2], v[1::2]
         if np.isnan(v).any():
             errs.append(f"**{name}**: fill every min/max.")
-        elif (lo < 0).any() or (hi > 100).any() or (lo > hi).any():
-            errs.append(f"**{name}**: each range must be 0–100 with min ≤ max.")
-        elif lo.sum() > 100 or hi.sum() < 100:
+        elif (lo < 0).any() or (hi > n).any() or (lo > hi).any():
+            errs.append(f"**{name}**: each count must be 0–{n} with min ≤ max.")
+        elif lo.sum() > n or hi.sum() < n:
             errs.append(
-                f"**{name}**: mins add to {lo.sum():g}%, maxes to {hi.sum():g}% "
-                "— need mins ≤ 100 ≤ maxes."
+                f"**{name}**: mins add to {lo.sum():g}, maxes to {hi.sum():g} "
+                f"— need mins ≤ {n} rows ≤ maxes."
             )
     return errs
 
 
 # ================================================================ Excel
-def build_excel(M, subjects, labels, colours, values, targets, id_header, colour_cells):
+def build_excel(M, subjects, labels, colours, values, subj, id_header, colour_cells):
     n, m = M.shape
     thin = Side(style="thin", color="BFBFBF")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -199,7 +191,7 @@ def build_excel(M, subjects, labels, colours, values, targets, id_header, colour
         ["Subject"]
         + [f"{lv} count" for lv in LEVELS]
         + [f"{lv} %" for lv in LEVELS]
-        + [f"{lv} target %" for lv in LEVELS]
+        + [f"{lv} allowed" for lv in LEVELS]
         + ["Mean"]
     )
     ss.append(hdr)
@@ -207,7 +199,8 @@ def build_excel(M, subjects, labels, colours, values, targets, id_header, colour
         cnt = np.bincount(M[:, j], minlength=3)
         pct = (cnt / n * 100).round(1)
         mean = round(float(np.dot(cnt, values) / n), 2)
-        ss.append([s, *cnt.tolist(), *pct.tolist(), *targets[j].round(1).tolist(), mean])
+        allowed = [f"{subj.iat[j, 1 + 2 * i]}–{subj.iat[j, 2 + 2 * i]}" for i in range(3)]
+        ss.append([s, *cnt.tolist(), *pct.tolist(), *allowed, mean])
     cnt = np.bincount(M.ravel(), minlength=3)
     ss.append(
         ["ALL", *cnt.tolist(), *(cnt / cnt.sum() * 100).round(1).tolist(), "", "", "",
@@ -280,17 +273,30 @@ for i, lab in enumerate(labels):
     values.append(float(mnum.group(1)) if mnum else i + 1.0)
 
 # ---- 3. default ranges
-st.subheader("3 · Default min–max % for each level")
+st.subheader("3 · Default min–max count for each level")
+st.caption(f"How many of the {n_rows} rows in each column get each level. "
+           "The three counts always add up to the number of rows.")
 rc = st.columns(3)
-dflt = {"Low": (15, 30), "Average": (30, 45), "High": (30, 50)}
+dflt_pct = {"Low": (0.15, 0.30), "Average": (0.30, 0.45), "High": (0.30, 0.50)}
 ranges = {}
 for i, lv in enumerate(LEVELS):
+    lo_p, hi_p = dflt_pct[lv]
+    d_lo, d_hi = int(np.floor(n_rows * lo_p)), int(np.ceil(n_rows * hi_p))
     with rc[i]:
-        ranges[lv] = st.slider(f"{lv} %", 0, 100, dflt[lv], key=f"rng_{lv}")
+        st.markdown(f"**{lv}**")
+        a, b = st.columns(2)
+        r_lo = a.number_input("Min", 0, n_rows, d_lo, key=f"rng_{lv}_min_{n_rows}")
+        r_hi = b.number_input("Max", 0, n_rows, d_hi, key=f"rng_{lv}_max_{n_rows}")
+        ranges[lv] = (int(r_lo), int(r_hi))
+bad = [lv for lv, (lo, hi) in ranges.items() if lo > hi]
+if bad:
+    st.error("Min is bigger than max for: " + ", ".join(bad))
+    st.stop()
 lo_sum = sum(r[0] for r in ranges.values())
 hi_sum = sum(r[1] for r in ranges.values())
-if lo_sum > 100 or hi_sum < 100:
-    st.error(f"Mins add to {lo_sum}% and maxes to {hi_sum}%. Need mins ≤ 100 ≤ maxes.")
+if lo_sum > n_rows or hi_sum < n_rows:
+    st.error(f"Mins add to {lo_sum} and maxes to {hi_sum}. "
+             f"Need mins ≤ {n_rows} rows ≤ maxes.")
     st.stop()
 
 # ---- 4. columns
@@ -320,27 +326,28 @@ with s2:
         [[s, *ranges["Low"], *ranges["Average"], *ranges["High"]] for s in subjects],
         columns=["Subject"] + RANGE_COLS,
     )
-    key = "subj_" + str(zlib.crc32(repr((subjects, ranges)).encode()))
+    key = "subj_" + str(zlib.crc32(repr((subjects, ranges, n_rows)).encode()))
     subj = st.data_editor(
         base, key=key, hide_index=True, width="stretch", disabled=["Subject"],
-        column_config={c: st.column_config.NumberColumn(min_value=0, max_value=100, step=1)
+        column_config={c: st.column_config.NumberColumn(min_value=0, max_value=n_rows, step=1)
                        for c in RANGE_COLS},
     )
 
-errs = validate(subj)
+errs = validate(subj, n_rows)
 if errs:
     for e in errs:
         st.error(e)
     st.stop()
+subj[RANGE_COLS] = subj[RANGE_COLS].astype(int)
 
 # ---- 5. generate
 st.subheader("5 · Generate")
 settings = (n_rows, subj.to_json(), consistency, max_run, no_dup, seed)
 if st.button("🎲 Generate", type="primary") or st.session_state.get("settings") != settings:
-    M, targets, found, left = generate(n_rows, subj, consistency, max_run, no_dup, seed)
-    st.session_state.update(M=M, targets=targets, found=found, left=left, settings=settings)
+    M, found, left = generate(n_rows, subj, consistency, max_run, no_dup, seed)
+    st.session_state.update(M=M, subj=subj.copy(), found=found, left=left, settings=settings)
 
-M, targets = st.session_state.M, st.session_state.targets
+M, gen_subj = st.session_state.M, st.session_state.subj
 found, left = st.session_state.found, st.session_state.left
 
 msg = f"Fixed {found} fake-looking / duplicate row(s)."
@@ -362,8 +369,11 @@ st.dataframe(
 cnt = np.stack([np.bincount(M[:, j], minlength=3) for j in range(len(subjects))])
 summary = pd.DataFrame(
     {"Subject": subjects}
+    | {f"{lv} count": cnt[:, i] for i, lv in enumerate(LEVELS)}
+    | {f"{lv} allowed": [f"{a}–{b}" for a, b in zip(gen_subj.iloc[:, 1 + 2 * i],
+                                                   gen_subj.iloc[:, 2 + 2 * i])]
+       for i, lv in enumerate(LEVELS)}
     | {f"{lv} %": (cnt[:, i] / n_rows * 100).round(1) for i, lv in enumerate(LEVELS)}
-    | {f"{lv} target %": targets[:, i].round(1) for i, lv in enumerate(LEVELS)}
     | {"Mean": (cnt @ np.array(values) / n_rows).round(2)}
 )
 st.markdown("**Summary per subject**")
@@ -371,7 +381,7 @@ st.dataframe(summary, width="stretch", hide_index=True)
 
 st.download_button(
     "⬇️ Download Excel",
-    data=build_excel(M, subjects, labels, colours, values, targets, id_header, colour_cells),
+    data=build_excel(M, subjects, labels, colours, values, gen_subj, id_header, colour_cells),
     file_name=file_name if file_name.lower().endswith(".xlsx") else file_name + ".xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     type="primary",
