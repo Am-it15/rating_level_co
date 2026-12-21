@@ -6,7 +6,9 @@ human responses.
 
 ## Features
 
-- **Subjects** — enter one subject name per line; each becomes a column.
+- **Table size** — set the number of rows and the number of columns.
+- **Column names** — columns are named prefix + number (`C1`, `C2`, …) by default.
+  Optionally enter custom names (e.g. subject names), one per line.
 - **Min–max % per level** — set Low, Average and High ranges (e.g. Low 15–30%).
   Defaults apply to every subject and can be overridden per subject.
 - **Human-like randomness**

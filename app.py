@@ -7,9 +7,9 @@ Builds an Excel sheet like:
     1   | 2: Moderate (Medium) | 3: Substantial (High) | ...
 
 Inputs
-  * Subject names (one column each)
-  * Low / Average / High share for each subject as a MIN–MAX % range
-  * Number of rows (students / respondents)
+  * Number of rows (students / respondents) and number of columns (subjects)
+  * Optional custom column names; the rest are prefix + number (C1, C2, ...)
+  * Low / Average / High share for each column as a MIN–MAX % range
 
 How the data is made to look human
   * Each subject gets its own mix, drawn inside its min–max ranges,
@@ -39,7 +39,6 @@ st.set_page_config(page_title="Rating Matrix Generator", layout="wide")
 
 LEVELS = ["Low", "Average", "High"]
 RANGE_COLS = [f"{lv} {b}" for lv in LEVELS for b in ("min %", "max %")]
-DEFAULT_SUBJECTS = "Mathematics\nPhysics\nChemistry\nEnglish\nComputer Science\nBiology"
 
 
 # ================================================================ core logic
@@ -232,11 +231,22 @@ def build_excel(M, subjects, labels, colours, values, targets, id_header, colour
 st.title("📊 Rating Matrix Generator")
 st.caption("Subjects × rows of Low / Average / High ratings that look like real responses.")
 
-with st.sidebar:
-    st.header("Rows")
-    n_rows = int(st.number_input("Number of rows (students / respondents)", 1, 50_000, 43))
+# ---- 1. size
+st.subheader("1 · Table size")
+z = st.columns(4)
+with z[0]:
+    n_rows = int(st.number_input("Number of rows", 1, 50_000, 43,
+                                 help="Students / respondents."))
+with z[1]:
+    n_cols = int(st.number_input("Number of columns", 1, 500, 24,
+                                 help="Subjects / items, not counting the first ID column."))
+with z[2]:
+    prefix = st.text_input("Column name prefix", "C",
+                           help="Columns without a custom name become prefix + number: C1, C2, ...")
+with z[3]:
     id_header = st.text_input("First column header", "Row")
 
+with st.sidebar:
     st.header("Human-like randomness")
     consistency = st.slider(
         "Person consistency", 0.0, 0.9, 0.5, 0.05,
@@ -254,8 +264,8 @@ with st.sidebar:
     colour_cells = st.checkbox("Colour cells by level", True)
     file_name = st.text_input("File name", "rating_matrix.xlsx")
 
-# ---- 1. labels
-st.subheader("1 · Rating labels")
+# ---- 2. labels
+st.subheader("2 · Rating labels")
 lc = st.columns(3)
 defaults = [("1: Slight (Low)", "#F8CBAD"), ("2: Moderate (Medium)", "#FFE699"),
             ("3: Substantial (High)", "#C6E0B4")]
@@ -269,8 +279,8 @@ for i, lab in enumerate(labels):
     mnum = re.match(r"\s*(\d+(?:\.\d+)?)", lab)
     values.append(float(mnum.group(1)) if mnum else i + 1.0)
 
-# ---- 2. default ranges
-st.subheader("2 · Default min–max % for each level")
+# ---- 3. default ranges
+st.subheader("3 · Default min–max % for each level")
 rc = st.columns(3)
 dflt = {"Low": (15, 30), "Average": (30, 45), "High": (30, 50)}
 ranges = {}
@@ -283,15 +293,23 @@ if lo_sum > 100 or hi_sum < 100:
     st.error(f"Mins add to {lo_sum}% and maxes to {hi_sum}%. Need mins ≤ 100 ≤ maxes.")
     st.stop()
 
-# ---- 3. subjects
-st.subheader("3 · Subjects")
+# ---- 4. columns
+st.subheader("4 · Columns")
 s1, s2 = st.columns([1, 3])
 with s1:
-    names_txt = st.text_area("Subject names (one per line)", DEFAULT_SUBJECTS, height=260)
-    subjects = [s.strip() for s in names_txt.splitlines() if s.strip()]
-    if not subjects:
-        st.error("Enter at least one subject.")
-        st.stop()
+    names_txt = st.text_area(
+        "Custom column names (optional, one per line)", "", height=260,
+        placeholder="Mathematics\nPhysics\n...\n\nLeave empty for C1, C2, ...",
+        help="Line 1 names column 1, and so on. Blank lines and missing lines "
+        "use prefix + number.",
+    )
+    custom = [x.strip() for x in names_txt.splitlines()]
+    if len([x for x in custom if x]) and len(custom) > n_cols and any(custom[n_cols:]):
+        st.warning(f"More names than columns — only the first {n_cols} lines are used.")
+    subjects = [
+        custom[i] if i < len(custom) and custom[i] else f"{prefix}{i + 1}"
+        for i in range(n_cols)
+    ]
     dupes = [k for k, v in Counter(subjects).items() if v > 1]
     if dupes:
         st.error("Duplicate subject names: " + ", ".join(dupes))
@@ -315,8 +333,8 @@ if errs:
         st.error(e)
     st.stop()
 
-# ---- 4. generate
-st.subheader("4 · Generate")
+# ---- 5. generate
+st.subheader("5 · Generate")
 settings = (n_rows, subj.to_json(), consistency, max_run, no_dup, seed)
 if st.button("🎲 Generate", type="primary") or st.session_state.get("settings") != settings:
     M, targets, found, left = generate(n_rows, subj, consistency, max_run, no_dup, seed)
