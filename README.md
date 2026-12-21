@@ -9,11 +9,11 @@ human responses.
 - **Table size** — set the number of rows and the number of columns.
 - **Column names** — columns are named prefix + number (`C1`, `C2`, …) by default.
   Optionally enter custom names (e.g. subject names), one per line.
-- **Counts per level** — set how many rows give **Low** and **Average**; **High is the
-  remaining rows**, counted automatically. Example: out of 100 rows, Low max 7 and
-  Average max 38 gives High 55 or more. Each column picks a random count between
-  Min and Max (set Min = Max for an exact count). Defaults apply to every column and
-  can be overridden per column.
+- **Counts per level** — set the **max** rows that give **Low** and the **max** that
+  give **Average**; **High is the remaining rows**, counted automatically. Example:
+  out of 100 rows, max Low 7 and max Average 38 gives High 55 or more. Each column
+  takes a random count up to the max; *Spread below max* (sidebar, default 20%)
+  sets how far below (0% = exactly the max). Defaults can be overridden per column.
 - **Human-like randomness**
   - Each column gets its own random counts inside its min–max ranges.
   - Each row behaves like one person who tends to rate generously or strictly
