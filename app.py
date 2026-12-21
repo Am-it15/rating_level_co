@@ -9,7 +9,7 @@ Builds an Excel sheet like:
 Inputs
   * Number of rows (students / respondents) and number of columns (subjects)
   * Optional custom column names; the rest are prefix + number (C1, C2, ...)
-  * Low / Average / High for each column as a MIN–MAX COUNT of rows
+  * How many rows give Low and Average (min–max count); High = remaining rows
 
 How the data is made to look human
   * Each column gets its own Low / Average / High counts, drawn at random
@@ -272,32 +272,46 @@ for i, lab in enumerate(labels):
     mnum = re.match(r"\s*(\d+(?:\.\d+)?)", lab)
     values.append(float(mnum.group(1)) if mnum else i + 1.0)
 
-# ---- 3. default ranges
-st.subheader("3 · Default min–max count for each level")
-st.caption(f"How many of the {n_rows} rows in each column get each level. "
-           "The three counts always add up to the number of rows.")
-rc = st.columns(3)
-dflt_pct = {"Low": (0.15, 0.30), "Average": (0.30, 0.45), "High": (0.30, 0.50)}
+# ---- 3. default counts
+st.subheader("3 · How many rows get each level (per column)")
+st.caption(
+    f"Out of {n_rows} rows: set how many give **Low** and how many give **Average**. "
+    "**High is the remaining rows**, counted automatically. Each column picks a random "
+    "count between Min and Max, so columns differ like real data. "
+    "Set Min = Max for an exact count."
+)
+DEFAULT_SHARE = {"Low": (0.05, 0.07), "Average": (0.30, 0.38)}  # e.g. 5–7 and 30–38 of 100
 ranges = {}
-for i, lv in enumerate(LEVELS):
-    lo_p, hi_p = dflt_pct[lv]
-    d_lo, d_hi = int(np.floor(n_rows * lo_p)), int(np.ceil(n_rows * hi_p))
+rc = st.columns(3)
+for i, lv in enumerate(["Low", "Average"]):
+    lo_p, hi_p = DEFAULT_SHARE[lv]
+    d_hi = int(round(n_rows * hi_p))
+    d_lo = min(int(round(n_rows * lo_p)), d_hi)
     with rc[i]:
-        st.markdown(f"**{lv}**")
-        a, b = st.columns(2)
-        r_lo = a.number_input("Min", 0, n_rows, d_lo, key=f"rng_{lv}_min_{n_rows}")
-        r_hi = b.number_input("Max", 0, n_rows, d_hi, key=f"rng_{lv}_max_{n_rows}")
+        st.markdown(f"**{lv}** ({labels[i]})")
+        a_, b_ = st.columns(2)
+        r_hi = b_.number_input("Max", 0, n_rows, d_hi, key=f"rng_{lv}_max_{n_rows}")
+        r_lo = a_.number_input("Min", 0, n_rows, d_lo, key=f"rng_{lv}_min_{n_rows}")
         ranges[lv] = (int(r_lo), int(r_hi))
 bad = [lv for lv, (lo, hi) in ranges.items() if lo > hi]
 if bad:
-    st.error("Min is bigger than max for: " + ", ".join(bad))
+    st.error("Min is bigger than Max for: " + ", ".join(bad))
     st.stop()
-lo_sum = sum(r[0] for r in ranges.values())
-hi_sum = sum(r[1] for r in ranges.values())
-if lo_sum > n_rows or hi_sum < n_rows:
-    st.error(f"Mins add to {lo_sum} and maxes to {hi_sum}. "
-             f"Need mins ≤ {n_rows} rows ≤ maxes.")
-    st.stop()
+
+
+def high_range(n, l_lo, l_hi, a_lo, a_hi):
+    """High = remaining rows, so its range follows from Low and Average."""
+    return max(0, n - l_hi - a_hi), n - l_lo - a_lo
+
+
+h_lo, h_hi = high_range(n_rows, *ranges["Low"], *ranges["Average"])
+with rc[2]:
+    st.markdown(f"**High** ({labels[2]})")
+    if h_hi < 0:
+        st.error(f"Low Min + Average Min is more than {n_rows} rows.")
+        st.stop()
+    st.metric("Remaining rows (auto)", f"{h_lo}–{h_hi}" if h_lo != h_hi else f"{h_lo}")
+ranges["High"] = (h_lo, h_hi)
 
 # ---- 4. columns
 st.subheader("4 · Columns")
@@ -321,24 +335,39 @@ with s1:
         st.error("Duplicate subject names: " + ", ".join(dupes))
         st.stop()
 with s2:
-    st.markdown("**Per-subject ranges** — starts from the defaults; edit any cell to override.")
+    st.markdown("**Per-column counts** — starts from the defaults; edit any cell to "
+                "override. High is always the remaining rows.")
+    EDIT_COLS = RANGE_COLS[:4]  # Low min/max, Average min/max
     base = pd.DataFrame(
-        [[s, *ranges["Low"], *ranges["Average"], *ranges["High"]] for s in subjects],
-        columns=["Subject"] + RANGE_COLS,
+        [[s_, *ranges["Low"], *ranges["Average"]] for s_ in subjects],
+        columns=["Subject"] + EDIT_COLS,
     )
     key = "subj_" + str(zlib.crc32(repr((subjects, ranges, n_rows)).encode()))
-    subj = st.data_editor(
+    edited = st.data_editor(
         base, key=key, hide_index=True, width="stretch", disabled=["Subject"],
         column_config={c: st.column_config.NumberColumn(min_value=0, max_value=n_rows, step=1)
-                       for c in RANGE_COLS},
+                       for c in EDIT_COLS},
     )
 
-errs = validate(subj, n_rows)
+errs = []
+for r in edited.itertuples(index=False):
+    v = np.array(r[1:], float)
+    if np.isnan(v).any():
+        errs.append(f"**{r[0]}**: fill every Min/Max.")
+    elif v[0] > v[1] or v[2] > v[3]:
+        errs.append(f"**{r[0]}**: Min is bigger than Max.")
+    elif v[0] + v[2] > n_rows:
+        errs.append(f"**{r[0]}**: Low Min + Average Min is more than {n_rows} rows.")
 if errs:
     for e in errs:
         st.error(e)
     st.stop()
-subj[RANGE_COLS] = subj[RANGE_COLS].astype(int)
+subj = edited.copy()
+subj[EDIT_COLS] = subj[EDIT_COLS].astype(int)
+hr = [high_range(n_rows, *r[1:]) for r in subj.itertuples(index=False)]
+subj["High min"] = [h[0] for h in hr]
+subj["High max"] = [h[1] for h in hr]
+subj = subj[["Subject"] + RANGE_COLS]
 
 # ---- 5. generate
 st.subheader("5 · Generate")
